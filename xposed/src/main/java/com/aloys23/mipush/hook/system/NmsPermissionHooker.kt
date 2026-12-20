@@ -405,15 +405,33 @@ object NmsPermissionHooker {
 
         // void createNotificationChannelGroup(String pkg, int uid, in NotificationChannelGroup group, boolean fromApp, boolean fromListener);
         installStep("createNotificationChannelGroup") {
-            findMethodExact(
-                classINotificationManager,
-                "createNotificationChannelGroup",
-                String::class.java,
-                Int::class.java,
-                NotificationChannelGroup::class.java,
-                Boolean::class.java,
-                Boolean::class.java,
-            ).hookWithPermission(0, targetUidParamIndex = 1)
+            val stubHook = runCatching {
+                findMethodExact(
+                    classINotificationManager,
+                    "createNotificationChannelGroup",
+                    String::class.java,
+                    Int::class.java,
+                    NotificationChannelGroup::class.java,
+                    Boolean::class.java,
+                    Boolean::class.java,
+                ).hookWithPermission(0, targetUidParamIndex = 1)
+            }
+            if (stubHook.isFailure) {
+                // Android 17 上该方法位于 NotificationManagerService 外层类而非 Stub
+                val nmsClass = findClass(
+                    "com.android.server.notification.NotificationManagerService",
+                    classINotificationManager.classLoader,
+                )
+                findMethodExact(
+                    nmsClass,
+                    "createNotificationChannelGroup",
+                    String::class.java,
+                    Int::class.java,
+                    NotificationChannelGroup::class.java,
+                    Boolean::class.java,
+                    Boolean::class.java,
+                ).hookWithPermission(0, targetUidParamIndex = 1)
+            }
         }
 
         // NotificationChannelGroup getNotificationChannelGroupForPackage(String groupId, String pkg, int uid);
@@ -494,7 +512,14 @@ object NmsPermissionHooker {
         hookClassByName(systemClassLoader, "com.android.server.notification.PermissionHelper") {
             hookPostPromotedPermissionMethods(it)
         }
-        hookClassByName(systemClassLoader, "com.android.server.pm.permission.PermissionManagerServiceImpl") {
+        hookAnyClassByName(
+            systemClassLoader,
+            listOf(
+                "com.android.server.pm.permission.PermissionManagerServiceImpl",
+                "com.android.server.pm.permission.PermissionManagerService",
+                "com.android.server.permission.access.permission.PermissionService",
+            ),
+        ) {
             hookPackageManagerPostPromotedPermission(it)
         }
         hookClassByName(systemClassLoader, "com.android.server.pm.PackageManagerService\$IPackageManagerImpl") {
@@ -546,6 +571,26 @@ object NmsPermissionHooker {
             block(clazz)
         } catch (t: Throwable) {
             XLog.d(TAG, "skip hook $className: ${t.message}")
+        }
+    }
+
+    private inline fun hookAnyClassByName(
+        classLoader: ClassLoader?,
+        classNames: List<String>,
+        block: (Class<*>) -> Unit,
+    ) {
+        var matched = 0
+        for (className in classNames) {
+            try {
+                val clazz = findClass(className, classLoader)
+                block(clazz)
+                matched++
+            } catch (_: Throwable) {
+                // 候选类名在不同 Android 版本间会迁移，只要至少命中一个就不报 skip
+            }
+        }
+        if (matched == 0) {
+            XLog.d(TAG, "skip hook candidates $classNames: none found")
         }
     }
 

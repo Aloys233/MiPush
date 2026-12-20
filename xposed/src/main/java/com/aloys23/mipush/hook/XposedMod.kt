@@ -22,10 +22,12 @@ class XposedMod : XposedModule() {
     }
 
     private var processName: String? = null
+    private var isSystemServer: Boolean = false
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
         XposedBridge.install(this)
         processName = param.processName
+        isSystemServer = param.isSystemServer
         // 迁移后 shim 全面改用反射(ActivityThread、SystemProperties、Build 字段等),
         // 必须在每个进程开启隐藏 API 豁免。
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -41,6 +43,10 @@ class XposedMod : XposedModule() {
     // onPackageReady 在 classloader 就绪、Application 创建之前触发,且 minSdk 26 下也可用,
     // 语义最接近传统 handleLoadPackage。
     override fun onPackageReady(param: PackageReadyParam) {
+        // system_server 加载系统包(如 settings/telecom/fused)时会触发 onPackageReady，
+        // 此时 processName 为 "system"，绝不能进入应用侧 Hook 或 FakeDevice，以免污染系统进程。
+        if (isSystemServer || processName == null || processName == "system") return
+
         val lpparam = XC_LoadPackage.LoadPackageParam(
             packageName = param.packageName,
             processName = processName,
